@@ -424,6 +424,23 @@ pub enum Node {
         #[serde(default)]
         size: Size,
     },
+    /// 输入框（ADR 0062 第 27 条）：人打的字留在输入框里，app 不是每打一个字收一次事件。
+    /// 这一页上的按钮调能力时，系统把输入框的值当参数带过去：参数的名字是 `name`。按钮自己写了这个参数的话，用按钮写的。
+    /// 键盘是系统的层。密码在屏上不显示。agent 不用输入框，它直接调能力、填参数。
+    Input {
+        name: String,
+        #[serde(default)]
+        kind: InputKind,
+        /// 旁边的说明：这一格填什么。
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        label: String,
+        /// 现在的值。密码不要交回来。
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        value: String,
+        /// 空着时写在格子里的浅字。
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        hint: String,
+    },
     /// 长文字：一段一段的字，比一屏长。app 交全部的段落和从哪里开始显示。
     /// 一屏放多少、滚动还是翻屏，归这个控件。人往下看，控件把新的位置告诉 app（事件 `position`）。
     /// 位置是「第几段的第几个字」，不是屏数。占住剩下的地方。
@@ -495,6 +512,17 @@ impl Entry {
         self.then = Some(Do::call(name, args));
         self
     }
+}
+
+/// 输入框要哪一种。出哪一种键盘看它。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    #[default]
+    Text,
+    Number,
+    /// 屏上不显示，旁白里不念。
+    Password,
 }
 
 /// 清单画成什么样。只有名字。
@@ -655,6 +683,35 @@ impl Node {
         Node::Image { file: None, mime: mime.into(), data: crate::card::base64_encode(bytes), alt: alt.into(), size: Size::Body }
     }
 
+    /// 输入框：`name` 是按钮调能力时这个值用的参数名。
+    pub fn input(name: impl Into<String>) -> Self {
+        Node::Input { name: name.into(), kind: InputKind::Text, label: String::new(), value: String::new(), hint: String::new() }
+    }
+
+    /// 输入框要哪一种（文字、数字、密码）。
+    pub fn kind(mut self, k: InputKind) -> Self {
+        if let Node::Input { kind, .. } = &mut self {
+            *kind = k;
+        }
+        self
+    }
+
+    /// 输入框现在的值。
+    pub fn value(mut self, t: impl Into<String>) -> Self {
+        if let Node::Input { value, .. } = &mut self {
+            *value = t.into();
+        }
+        self
+    }
+
+    /// 输入框空着时写在格子里的浅字。
+    pub fn hint(mut self, t: impl Into<String>) -> Self {
+        if let Node::Input { hint, .. } = &mut self {
+            *hint = t.into();
+        }
+        self
+    }
+
     /// 长文字：`name` 说这是哪一段（哪一章），`paras` 是全部的段落，从第 `para` 段的第 `ch` 个字开始显示。
     pub fn long_text(name: impl Into<String>, paras: Vec<String>, para: u32, ch: u32) -> Self {
         Node::LongText { name: name.into(), paras, para, ch, title: None, before: None, after: None }
@@ -789,10 +846,12 @@ impl Node {
         self
     }
 
-    /// 进度条上面的字。
+    /// 进度条上面的字；输入框旁边的说明。
     pub fn label(mut self, s: impl Into<String>) -> Self {
-        if let Node::Progress { label, .. } = &mut self {
-            *label = Some(s.into());
+        match &mut self {
+            Node::Progress { label, .. } => *label = Some(s.into()),
+            Node::Input { label, .. } => *label = s.into(),
+            _ => {}
         }
         self
     }
@@ -848,6 +907,13 @@ impl Node {
                 }
             }
             Node::Image { alt, .. } => out.push(format!("（图：{alt}）")),
+            Node::Input { kind, label, value, .. } => {
+                let what = if label.is_empty() { "输入框" } else { label.as_str() };
+                match (kind, value.is_empty()) {
+                    (InputKind::Password, _) | (_, true) => out.push(format!("（{what}）")),
+                    _ => out.push(format!("（{what}：{value}）")),
+                }
+            }
             // 长文字只读出现在显示的那一段：整章太长，agent 要全文该调能力。
             Node::LongText { paras, para, title, .. } => {
                 out.extend(title.clone());
@@ -944,6 +1010,28 @@ mod tests {
         assert_eq!(b.tail(), "note?t=a%2Fb%3Fc%3Dd%26e%20书");
         assert_eq!(Address::local(&b.tail()).get("t"), Some("a/b?c=d&e 书"));
         assert_eq!(Address::resolve("x", &b.tail()).app, "x", "参数里编过码的斜杠不算 app 的名字");
+    }
+
+    #[test]
+    fn input_round_trips_and_password_is_not_read() {
+        let p = Page::new(
+            "search",
+            "搜索",
+            Node::col(vec![
+                Node::input("q").label("书名").value("xiaowangzi").hint("书名或作者"),
+                Node::input("pin").kind(InputKind::Password).label("口令").value("1234"),
+                Node::input("n").kind(InputKind::Number),
+            ]),
+        );
+        let back: Page = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
+        let lines = p.lines().join("\n");
+        assert!(lines.contains("（书名：xiaowangzi）"), "{lines}");
+        assert!(lines.contains("（口令）") && !lines.contains("1234"), "{lines}");
+        assert!(lines.contains("（输入框）"), "{lines}");
+        // 旧的系统不认识的字段不写：空的说明、空的值不进 JSON。
+        let v = serde_json::to_value(Node::input("n")).unwrap();
+        assert_eq!(v.as_object().unwrap().len(), 3, "{v}");
     }
 
     #[test]
