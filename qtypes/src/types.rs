@@ -59,7 +59,7 @@ impl Risk {
 }
 
 /// 一个能力对外的样子。字段和 MCP 的 tool 定义对齐，多了擎自己的几样（过 MCP 时放在 `_meta.qing`）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,
     pub description: String,
@@ -78,6 +78,10 @@ pub struct ToolSpec {
     /// 早上打招呼的简报里要不要我（天气、日程）。
     #[serde(default)]
     pub briefing: bool,
+    /// 只在这一页能调（页的名字，不带参数）。不写是到处能调。
+    /// 人不在这一页上时，这件事说不通的才写：「翻到下一章」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 /// 一条意图：句式加固定参数。
@@ -160,7 +164,13 @@ impl ToolSpec {
             intents: vec![],
             settings: vec![],
             briefing: false,
+            page: None,
         }
+    }
+    /// 只在这一页能调。
+    pub fn on_page(mut self, page: &str) -> Self {
+        self.page = Some(page.into());
+        self
     }
     pub fn risk(mut self, risk: Risk) -> Self {
         self.risk = risk;
@@ -275,7 +285,7 @@ impl ToolSpec {
             },
             "_meta": { "qing": {
                 "risk": self.risk, "preview": self.preview,
-                "intents": self.intents, "settings": self.settings, "briefing": self.briefing,
+                "intents": self.intents, "settings": self.settings, "briefing": self.briefing, "page": self.page,
             } }
         })
     }
