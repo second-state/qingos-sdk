@@ -1,4 +1,4 @@
-//! 页：屏上的主框里的东西（QingOS ADR 0061）。app 交内容，系统画，系统管怎么走。
+//! 页：屏上的主框里的东西（QingOS ADR 0062）。app 交内容，系统画，系统管怎么走。
 //! 页的内容是一棵控件树：数据，不是像素。系统照着画；agent 读的也是它。
 //! 颜色和字号只能选主题里有的；要任意的样子，用画布。
 //!
@@ -294,7 +294,7 @@ impl Page {
 }
 
 /// 控件树的一个节点。只有这几种：控件长在系统里，app 只说要哪个。
-/// 缺控件时补控件，不拿别的东西拼（ADR 0061 第 14 条）。
+/// 缺控件时补控件，不拿别的东西拼（ADR 0062 第 14 条）。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "el", rename_all = "snake_case")]
 pub enum Node {

@@ -191,7 +191,7 @@ impl App {
     pub fn add(&mut self, cap: impl Capability + 'static) {
         self.caps.push(Box::new(cap));
     }
-    /// 一页：`name` 是页的名字，`f` 交出这个地址上的页（QingOS ADR 0061 第 21 条）。
+    /// 一页：`name` 是页的名字，`f` 交出这个地址上的页（QingOS ADR 0062 第 21 条）。
     /// 系统随时会来要任何一个地址的页：`f` 只看地址和 app 存着的数据，不记「上一次显示的是什么」。
     /// 页的 `ref` 不用写，框架填成地址。只在这一页能调的能力（`ToolSpec::on_page`）框架替你带上。
     pub fn page(&mut self, name: &str, f: impl Fn(&Address) -> Page + Send + 'static) {
