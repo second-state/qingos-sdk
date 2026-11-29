@@ -30,15 +30,16 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
-pub use qtypes::page::{Gap, Size, Tone};
-pub use qtypes::{Button, Card, CardBody, Effect, Intent, ListItem, Node, Outcome, Page, Place, Principal, Risk, SettingSpec, ToolSpec};
+pub use qtypes::page::{Gap, ListLook, Size, Tone};
+pub use qtypes::{Address, Button, Card, CardBody, Do, Effect, Entry, Intent, ListItem, Node, Outcome, Page, PageState, Place, Principal, Risk, SettingSpec, ToolSpec};
 
 pub mod prelude {
     pub use crate::host;
     pub use crate::spoken;
     pub use crate::{App, CallState, Capability, Conn, Event};
     pub use anyhow::{anyhow, bail, Context, Result};
-    pub use qtypes::page::{Gap, Icon, Node, Page, Size, Tone};
+    pub use crate::{changed, go};
+    pub use qtypes::page::{Address, Do, Entry, Gap, Icon, ListLook, Node, Page, PageState, Size, Tone};
     pub use qtypes::{Card, CardBody, Effect, Intent, ListItem, Outcome, Place, Risk, SettingSpec, ToolSpec};
     pub use serde_json::{json, Value};
 }
@@ -78,6 +79,11 @@ pub enum Event {
     /// 人在用摇杆开你（清单写了 `stick`）：左 x、左 y、右 x、右 y，-1 到 1，右和上是正。
     /// 一秒十次左右。四个都是 0 是松开了。等不到下一个就当松开了：手机可能断了网。
     Stick { axes: [f32; 4] },
+    /// 长文字的控件报的位置：人往下看了。`page` 是那一页的地址（不带 app 的名字），`name` 是那段文字的名字。
+    /// 位置是第几段的第几个字。`end` 是这一屏显示到哪。
+    Position { page: String, name: String, para: u32, ch: u32, end_para: u32, end_ch: u32 },
+    /// 自己的一页上屏了（`on`）或离屏了。`page` 是地址，不带 app 的名字。
+    Screen { page: String, on: bool },
     /// 局域网上连进来的一条连接（清单写了 `listen`）：连上了、来了一行、断了。`id` 认是哪一条，回话用 [`host::conn_send`]。
     Conn { id: u64, what: Conn },
     /// 不认识的，原样给你。
@@ -122,6 +128,11 @@ impl Event {
                     _ => CallState::End(s("why").unwrap_or_default()),
                 },
             },
+            Some("position") => {
+                let n = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
+                Event::Position { page: s("page").unwrap_or_default(), name: s("name").unwrap_or_default(), para: n("para"), ch: n("ch"), end_para: n("end_para"), end_ch: n("end_ch") }
+            }
+            Some("screen") => Event::Screen { page: s("page").unwrap_or_default(), on: v["on"].as_bool().unwrap_or(false) },
             Some("near") => Event::Near { on: v["on"].as_bool().unwrap_or(false) },
             Some("mute") => Event::Mute { on: v["on"].as_bool().unwrap_or(false) },
             Some("notice") => Event::Notice { source: s("source").unwrap_or_default(), text: s("text").unwrap_or_default() },
@@ -163,11 +174,15 @@ pub enum Conn {
 
 type EventFn = Box<dyn Fn(&Value) + Send>;
 type TickFn = Box<dyn Fn() + Send>;
+type PageFn = Box<dyn Fn(&Address) -> Page + Send>;
+type EntryFn = Box<dyn Fn() -> String + Send>;
 
-/// 一个 app：几个能力，可选一个事件处理函数、一个定频函数。
+/// 一个 app：几个能力，几页，可选一个事件处理函数、一个定频函数。
 #[derive(Default)]
 pub struct App {
     caps: Vec<Box<dyn Capability>>,
+    pages: Vec<(String, PageFn)>,
+    entry: Option<EntryFn>,
     on_event: Option<EventFn>,
     on_tick: Option<TickFn>,
 }
@@ -175,6 +190,33 @@ pub struct App {
 impl App {
     pub fn add(&mut self, cap: impl Capability + 'static) {
         self.caps.push(Box::new(cap));
+    }
+    /// 一页：`name` 是页的名字，`f` 交出这个地址上的页（QingOS ADR 0062 第 21 条）。
+    /// 系统随时会来要任何一个地址的页：`f` 只看地址和 app 存着的数据，不记「上一次显示的是什么」。
+    /// 页的 `ref` 不用写，框架填成地址。只在这一页能调的能力（`ToolSpec::on_page`）框架替你带上。
+    pub fn page(&mut self, name: &str, f: impl Fn(&Address) -> Page + Send + 'static) {
+        self.pages.push((name.to_string(), Box::new(f)));
+    }
+    /// app 的入口：人从家进来时去哪一页。回答一个地址（`shelf`、`reader?book=12`）。
+    /// 不写就去第一个登记的页。
+    pub fn entry(&mut self, f: impl Fn() -> String + Send + 'static) {
+        self.entry = Some(Box::new(f));
+    }
+    /// 交出一个地址上的页。地址是空的就先问入口。没有这一页是 None。
+    pub fn page_at(&self, addr: &str) -> Option<Page> {
+        let addr = match addr.trim() {
+            "" => match &self.entry {
+                Some(f) => f(),
+                None => self.pages.first()?.0.clone(),
+            },
+            a => a.to_string(),
+        };
+        let a = Address::local(&addr);
+        let (name, f) = self.pages.iter().find(|(n, _)| *n == a.page)?;
+        let mut p = f(&a);
+        p.ref_ = a.tail();
+        p.caps = self.caps.iter().map(|c| c.spec()).filter(|s| s.page.as_deref() == Some(name.as_str())).collect();
+        Some(p)
     }
     /// 系统转来的事件，原始 JSON：`{kind: tick, at}`、`{kind: action, key, item, card}`、`{kind: timer, tag}`、`{kind: http, …}`。
     pub fn on_event(&mut self, f: impl Fn(&Value) + Send + 'static) {
@@ -198,6 +240,8 @@ impl App {
             "initialize" => Ok(json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} }, "serverInfo": { "name": "qapp", "version": env!("CARGO_PKG_VERSION") } })),
             "notifications/initialized" | "ping" => Ok(Value::Null),
             "tools/list" => Ok(json!({ "tools": self.caps.iter().map(|c| c.spec().to_mcp_json()).collect::<Vec<_>>() })),
+            // 系统要一页：`{addr}`，空的是入口。回 `{page}`；没有这一页回 `{page: null}`。
+            "qing/page" => Ok(json!({ "page": self.page_at(params["addr"].as_str().unwrap_or("")) })),
             "tools/call" => {
                 let name = params["name"].as_str().ok_or_else(|| anyhow!("要有 name"))?;
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -240,8 +284,43 @@ static APP: Mutex<Option<App>> = Mutex::new(None);
 pub fn __init(build: impl FnOnce(&mut App)) {
     let mut app = App::default();
     build(&mut app);
-    *APP.lock().unwrap() = Some(app);
     host::timers::re_arm();
+    // 搭的时候说的「这一页变了」（开机先交一份书架）现在交。
+    flush_changed(&app);
+    *APP.lock().unwrap() = Some(app);
+}
+
+/// 说过「这一页变了」、还没交的地址。处理完手上这条请求再交：那时数据已经改完了。
+static CHANGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// 这一页变了：系统再要一次。`addr` 是自己的页的地址（`shelf`、`reader?book=12`）。
+/// 这一页不在屏上也可以说：系统记着最新的一份，人去的时候不用等。
+pub fn changed(addr: &str) {
+    let mut c = CHANGED.lock().unwrap();
+    if !c.iter().any(|a| a == addr) {
+        c.push(addr.to_string());
+    }
+}
+
+/// 去自己的某一页。只在自己的页在前台时管用（人正在用这个 app）；不在前台时系统不理。
+/// 做完一件事要换地方时用：登录好了去书架。去别的 app 的页用按钮（`Node::link`），那是人点的。
+pub fn go(addr: &str) {
+    changed(addr);
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        host::ffi_go(addr)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    host::test::note_go(addr);
+}
+
+fn flush_changed(app: &App) {
+    let addrs: Vec<String> = std::mem::take(&mut *CHANGED.lock().unwrap());
+    for a in addrs {
+        if let Some(p) = app.page_at(&a) {
+            host::page(p);
+        }
+    }
 }
 
 /// 给运行时用：一条请求（JSON 字节）进来，一条回复出去。
@@ -253,7 +332,9 @@ pub fn __call(req: &[u8]) -> Vec<u8> {
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
         let app = APP.lock().unwrap();
         let app = app.as_ref().ok_or_else(|| anyhow!("app 还没搭好"))?;
-        app.handle(method, params)
+        let out = app.handle(method, params);
+        flush_changed(app);
+        out
     })();
     let out = match reply {
         Ok(v) => json!({ "result": v }),
@@ -324,6 +405,7 @@ pub mod host {
             pub fn sound(ptr: u32, len: u32) -> i32;
             pub fn sound_stop();
             pub fn page(ptr: u32, len: u32);
+            pub fn go(ptr: u32, len: u32);
             pub fn data_read(kptr: u32, klen: u32) -> u64;
             pub fn asset_read(kptr: u32, klen: u32) -> u64;
             pub fn data_write(kptr: u32, klen: u32, vptr: u32, vlen: u32) -> i32;
@@ -371,6 +453,11 @@ pub mod host {
         }
         let (p, n) = ((packed >> 32) as u32, (packed & 0xffff_ffff) as u32);
         Some(unsafe { Vec::from_raw_parts(p as *mut u8, n as usize, n as usize) })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) unsafe fn ffi_go(addr: &str) {
+        ffi::go(addr.as_ptr() as u32, addr.len() as u32)
     }
 
     /// 记一行日志（运行时打在系统日志里，前面带 app 的名字）。
@@ -421,8 +508,8 @@ pub mod host {
         eprintln!("[wasm-app] 停声音");
     }
 
-    /// 交一页：一整屏的界面树，系统画。同一个 ref 的新页顶掉旧的；
-    /// 人正看着这一页就立刻换。版面上指向这个 ref 的按钮会打开它。按钮点了，app 收到 `action`，card 是这个 ref。
+    /// 交一页。新写的 app 不直接调它：用 [`crate::App::page`] 登记每一页，变了说 [`crate::changed`]。
+    /// 同一个 ref 的新页顶掉旧的；人正看着这一页就立刻换。
     pub fn page(p: Page) {
         let s = serde_json::to_vec(&p).unwrap_or_default();
         #[cfg(target_arch = "wasm32")]
@@ -992,6 +1079,8 @@ pub mod host {
         pub static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
         pub static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
         pub static PAGES: Mutex<Vec<crate::Page>> = Mutex::new(Vec::new());
+        /// app 说过的「去某一页」。
+        pub static WENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
         pub static PLACE: Mutex<Option<crate::Place>> = Mutex::new(None);
         /// 在录的那一段：编号、记号。
         pub static CLIP: Mutex<Option<(u64, String)>> = Mutex::new(None);
@@ -1051,6 +1140,33 @@ pub mod host {
         /// app 交过的页，按交的顺序。
         pub fn pages() -> Vec<crate::Page> {
             native::PAGES.lock().unwrap().clone()
+        }
+
+        pub(crate) fn note_go(addr: &str) {
+            native::WENT.lock().unwrap().push(addr.to_string());
+        }
+
+        /// app 说过的「去某一页」，按顺序。取走。
+        pub fn went() -> Vec<String> {
+            std::mem::take(&mut *native::WENT.lock().unwrap())
+        }
+
+        /// 像系统那样要一页：地址是空的就是入口。没有这一页是 None。
+        pub fn page_at(addr: &str) -> Option<crate::Page> {
+            let r = crate::__call(&serde_json::to_vec(&json!({ "method": "qing/page", "params": { "addr": addr } })).unwrap_or_default());
+            let v: Value = serde_json::from_slice(&r).ok()?;
+            serde_json::from_value(v["result"]["page"].clone()).ok()
+        }
+
+        /// 像人点了按钮那样调一个能力。回的是 `tools/call` 的结果。
+        pub fn call(name: &str, args: Value) -> Value {
+            let r = crate::__call(&serde_json::to_vec(&json!({ "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap_or_default());
+            serde_json::from_slice::<Value>(&r).map(|v| v["result"].clone()).unwrap_or(Value::Null)
+        }
+
+        /// 送一个事件进 app（长文字的位置、定时到了）。
+        pub fn event(ev: Value) {
+            let _ = crate::__call(&serde_json::to_vec(&json!({ "method": "notifications/qing/event", "params": ev })).unwrap_or_default());
         }
 
         /// 设一个所在地，之后 `host::location` 回它。
@@ -1189,6 +1305,8 @@ pub mod host {
             native::DATA.with(|d| d.borrow_mut().clear());
             native::EVENTS.lock().unwrap().clear();
             native::PAGES.lock().unwrap().clear();
+            native::WENT.lock().unwrap().clear();
+            crate::CHANGED.lock().unwrap().clear();
             *native::HTTP.lock().unwrap() = None;
             *native::PLACE.lock().unwrap() = None;
             *native::CLIP.lock().unwrap() = None;
@@ -1330,5 +1448,44 @@ mod tests {
         assert_eq!(evs[0]["tag"], "plan");
         let r = host::http("GET", "http://x/plan", &[], None).unwrap();
         assert!(r.ok());
+    }
+
+    #[test]
+    fn pages_by_address_entry_and_changed() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        host::test::reset();
+        struct Next;
+        impl Capability for Next {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec::new("t.next", "翻到下一章", json!({ "type": "object" })).risk(Risk::Local).on_page("reader")
+            }
+            fn call(&self, _args: Value) -> Result<Outcome> {
+                changed("reader?book=7");
+                go("shelf");
+                Ok(Outcome::silent(json!({}), "翻了", Effect::None))
+            }
+        }
+        __init(|app| {
+            app.add(Next);
+            app.page("shelf", |_| Page::new("", "书架", Node::list(vec![Entry::new("呐喊").go("reader?book=7")])));
+            app.page("reader", |a| Page::new("", "读", Node::text(a.get("book").unwrap_or("?").to_string())).with_parent("shelf").bare());
+            app.entry(|| "reader?book=7".into());
+            changed("shelf");
+        });
+        assert_eq!(host::test::pages().len(), 1, "搭的时候说变了的页，搭完就交");
+        let p = host::test::page_at("").unwrap();
+        assert_eq!((p.ref_.as_str(), p.parent.as_deref(), p.bare), ("reader?book=7", Some("shelf"), true), "入口回答去哪一页");
+        assert_eq!(p.caps.len(), 1, "只在这一页能调的能力跟着页交");
+        assert!(host::test::page_at("shelf").unwrap().caps.is_empty());
+        assert!(host::test::page_at("nope").is_none());
+        let r = host::test::call("t.next", json!({}));
+        assert_eq!(r["isError"], false);
+        let pages = host::test::pages();
+        assert_eq!(pages.iter().map(|p| p.ref_.as_str()).collect::<Vec<_>>(), vec!["shelf", "reader?book=7", "shelf"], "能力做完，变了的页才交");
+        assert_eq!(host::test::went(), vec!["shelf".to_string()]);
+        match Event::parse(&json!({ "kind": "position", "page": "reader?book=7", "name": "c6", "para": 3, "ch": 12, "end_para": 5, "end_ch": 0 })) {
+            Event::Position { page, name, para: 3, ch: 12, end_para: 5, end_ch: 0 } => assert_eq!((page.as_str(), name.as_str()), ("reader?book=7", "c6")),
+            e => panic!("{e:?}"),
+        }
     }
 }

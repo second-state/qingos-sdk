@@ -11,5 +11,5 @@ pub mod types;
 
 pub use card::{Card, CardBody, ListItem};
 pub use outcome::{Effect, Outcome};
-pub use page::{Node, Page};
+pub use page::{Address, Do, Entry, Node, Page, PageState};
 pub use types::{Button, Intent, Place, Principal, RingState, Risk, SettingSpec, ToolCall, ToolSpec};
