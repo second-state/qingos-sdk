@@ -50,7 +50,8 @@ pub enum PageState {
         #[serde(default)]
         text: String,
     },
-    /// 出错：带一句原因。系统给「再试」的按钮：再向 app 要一次这一页。
+    /// 出错：带原因。第一行是短的一句（「没取到这本书」），系统画成大字；换行以后是说明。
+    /// 系统给「再试」的按钮：再向 app 要一次这一页。
     Failed {
         #[serde(default)]
         text: String,
@@ -406,6 +407,9 @@ pub enum Node {
         /// 一条都没有时写的那句话。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         empty: Option<String>,
+        /// 数条目时用的量词：「本」「篇」。分屏时系统写「12 本 · 第 1 屏，共 2 屏」。不写就不写总数。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
     },
     /// 图：app 数据里的一个文件（`file`），或直接带着的字节（`data`，base64）。
     /// `alt` 是这张图的旁白：没有屏、图画不出来时用它。
@@ -617,18 +621,26 @@ impl Node {
 
     /// 清单：一条一行。
     pub fn list(items: Vec<Entry>) -> Self {
-        Node::List { items, look: ListLook::Rows, empty: None }
+        Node::List { items, look: ListLook::Rows, empty: None, unit: None }
     }
 
     /// 清单：一格一张图。
     pub fn covers(items: Vec<Entry>) -> Self {
-        Node::List { items, look: ListLook::Covers, empty: None }
+        Node::List { items, look: ListLook::Covers, empty: None, unit: None }
     }
 
     /// 清单空着时写的那句话。
     pub fn empty(mut self, s: impl Into<String>) -> Self {
         if let Node::List { empty, .. } = &mut self {
             *empty = Some(s.into());
+        }
+        self
+    }
+
+    /// 清单数条目时用的量词：「本」「篇」。
+    pub fn unit(mut self, u: impl Into<String>) -> Self {
+        if let Node::List { unit, .. } = &mut self {
+            *unit = Some(u.into());
         }
         self
     }
