@@ -685,7 +685,11 @@ pub mod host {
     /// 返回请求的编号；0 是没发出去（清单没要网络，或运行时不支持）。
     /// 同步要拉好几样东西的 app 用这个：tick 里发出去就返回，人点按钮不用等。
     pub fn http_start(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, tag: &str) -> u64 {
-        let req = http_request(method, url, headers, body, Some(tag));
+        start_http(http_request(method, url, headers, body, Some(tag)), tag)
+    }
+
+    /// 发一个异步请求。开发机上交给假网络的是整个请求：`http_start_lan` 的 `insecure`、`redirect` 也在里面。
+    fn start_http(req: Value, tag: &str) -> u64 {
         #[cfg(target_arch = "wasm32")]
         {
             let s = serde_json::to_vec(&req).unwrap_or_default();
@@ -990,16 +994,7 @@ pub mod host {
         let mut req = http_request(method, url, headers, body, Some(tag));
         req["insecure"] = json!(true);
         req["redirect"] = json!(false);
-        #[cfg(target_arch = "wasm32")]
-        {
-            let s = serde_json::to_vec(&req).unwrap_or_default();
-            unsafe { ffi::http_start(s.as_ptr() as u32, s.len() as u32) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = req;
-            http_start(method, url, headers, body, tag)
-        }
+        start_http(req, tag)
     }
 
     /// 事件里的 base64 字段解成字节。不是 base64 的回空的。
@@ -1554,6 +1549,18 @@ mod tests {
         host::timers::fired("a");
         host::cancel("b");
         assert!(host::data_read("timers.qapp.json").is_none(), "都到点或取消了，账就没了");
+    }
+
+    #[test]
+    fn lan_http_reaches_the_fake_with_its_flags() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        host::test::reset();
+        host::test::set_http(|req| {
+            assert_eq!((req["insecure"].as_bool(), req["redirect"].as_bool()), (Some(true), Some(false)));
+            Ok(host::Response { status: 200, body: b"ok".to_vec() })
+        });
+        assert!(host::http_start_lan("GET", "http://192.168.1.1/", &[], None, "t") > 0);
+        assert_eq!(host::test::pending().len(), 1);
     }
 
     #[test]
