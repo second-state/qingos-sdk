@@ -19,6 +19,7 @@
 //! 和运行时之间的约定（ABI）在 `docs/APP.md`「和运行时的约定」一节：模块导出 `qing_alloc / qing_free / qing_call / qinit`，
 //! 导入 `qing.log / push / data_read / data_write / data_list / data_delete / now / tz_offset / http / http_start / setting / name / after`，
 //! 局域网上等连的 `conn_send / conn_close / mdns_set`，`random`，和不在前台时叫人的 `call_person`。
+//! 探本网段的 `net_info / arp_table / udp_exchange / tcp_probe / tcp_exchange`（QingOS 的 ADR 0064）。
 //! 整屏页的 `frame / buttons / tone / tone_wav` 在 [`full`] 里。
 //! 来回都是 JSON 字节。
 
@@ -86,6 +87,9 @@ pub enum Event {
     Screen { page: String, on: bool },
     /// 局域网上连进来的一条连接（清单写了 `listen`）：连上了、来了一行、断了。`id` 认是哪一条，回话用 [`host::conn_send`]。
     Conn { id: u64, what: Conn },
+    /// 探本网段的一次收发做完了（清单写了 `lan_probe`，QingOS 的 ADR 0064）。`op` 是 `udp_exchange`、`tcp_probe`、`tcp_exchange`。
+    /// 成功是整个事件的 JSON：`replies`、`results` 或 `reads_b64` 和 `tls`。字节是 base64，用 [`host::b64`] 解。
+    Probe { id: u64, tag: String, op: String, result: Result<Value, String> },
     /// 不认识的，原样给你。
     Other(Value),
 }
@@ -143,6 +147,15 @@ impl Event {
                     Some("open") => Conn::Open { peer: s("peer").unwrap_or_default() },
                     Some("line") => Conn::Line(s("text").unwrap_or_default()),
                     _ => Conn::Close,
+                },
+            },
+            Some("probe") => Event::Probe {
+                id: v["id"].as_u64().unwrap_or(0),
+                tag: s("tag").unwrap_or_default(),
+                op: s("op").unwrap_or_default(),
+                result: match s("error") {
+                    Some(e) => Err(e),
+                    None => Ok(v.clone()),
                 },
             },
             _ => Event::Other(v.clone()),
@@ -434,6 +447,11 @@ pub mod host {
             pub fn conn_close(id: u64);
             pub fn mdns_set(ptr: u32, len: u32) -> i32;
             pub fn random(len: u32) -> u64;
+            pub fn net_info() -> u64;
+            pub fn arp_table() -> u64;
+            pub fn udp_exchange(ptr: u32, len: u32) -> u64;
+            pub fn tcp_probe(ptr: u32, len: u32) -> u64;
+            pub fn tcp_exchange(ptr: u32, len: u32) -> u64;
             pub fn call_person(ptr: u32, len: u32) -> i32;
         }
     }
@@ -930,6 +948,91 @@ pub mod host {
         }
     }
 
+    /// 本网段（清单写 `lan_probe`，QingOS 的 ADR 0064）：`{ip, prefix, gateway, dns, iface, mac, broadcast, hosts}`。
+    /// 没写、人关掉了、没联网是 None。
+    pub fn net_info() -> Option<Value> {
+        #[cfg(target_arch = "wasm32")]
+        let v: Option<Value> = take(unsafe { ffi::net_info() }).and_then(|b| serde_json::from_slice(&b).ok());
+        #[cfg(not(target_arch = "wasm32"))]
+        let v = native::NET.lock().unwrap().clone();
+        v.filter(|v| v["error"].is_null())
+    }
+
+    /// 内核的 ARP 表里本网段的：`(ip, mac)`。先往网段里的地址发个空的 UDP 包（[`udp_exchange`]，`wait_ms` 是 0），内核才去问。
+    pub fn arp_table() -> Vec<(String, String)> {
+        #[cfg(target_arch = "wasm32")]
+        let v: Value = take(unsafe { ffi::arp_table() }).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        #[cfg(not(target_arch = "wasm32"))]
+        let v = native::ARP.lock().unwrap().clone();
+        v.as_array().into_iter().flatten().filter_map(|e| Some((e["ip"].as_str()?.to_string(), e["mac"].as_str()?.to_string()))).collect()
+    }
+
+    /// 从一个临时端口发 `data` 给每个 `to`（`"ip:端口"`），收 `wait_ms` 内的回包，做完给你一个 [`Event::Probe`]。
+    /// 返回编号；0 是没给（清单没写 `lan_probe`、人关掉了）。目标不在本网段，事件里是错。
+    pub fn udp_exchange(to: &[String], data: &[u8], wait_ms: u64, tag: &str) -> u64 {
+        probe("udp_exchange", json!({ "to": to, "data_b64": qtypes::card::base64_encode(data), "wait_ms": wait_ms, "tag": tag }))
+    }
+
+    /// 连一下每个 `to` 就关，做完给你一个 [`Event::Probe`]：`results` 里每个是 `{to, state}`，state 是 open、refused、timeout。
+    pub fn tcp_probe(to: &[String], timeout_ms: u64, tag: &str) -> u64 {
+        probe("tcp_probe", json!({ "to": to, "timeout_ms": timeout_ms, "tag": tag }))
+    }
+
+    /// 连上 `to`，按 `steps` 一步步收发：一步是先发（可以是空的），再读最多这么多字节。最多 4 步。
+    /// `tls` 是真的先做 TLS 握手，不验证书，事件里的 `tls` 带版本和证书（DER）。
+    pub fn tcp_exchange(to: &str, tls: bool, steps: &[(&[u8], usize)], timeout_ms: u64, tag: &str) -> u64 {
+        let steps: Vec<Value> = steps.iter().map(|(send, read_max)| json!({ "send_b64": qtypes::card::base64_encode(send), "read_max": read_max })).collect();
+        probe("tcp_exchange", json!({ "to": to, "tls": tls, "steps": steps, "timeout_ms": timeout_ms, "tag": tag }))
+    }
+
+    /// 局域网的 HTTP：不验证书、不跟跳转（清单写 `lan_probe`，地址只能是本网段的 IPv4）。别的和 [`http_start`] 一样。
+    pub fn http_start_lan(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, tag: &str) -> u64 {
+        let mut req = http_request(method, url, headers, body, Some(tag));
+        req["insecure"] = json!(true);
+        req["redirect"] = json!(false);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let s = serde_json::to_vec(&req).unwrap_or_default();
+            unsafe { ffi::http_start(s.as_ptr() as u32, s.len() as u32) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = req;
+            http_start(method, url, headers, body, tag)
+        }
+    }
+
+    /// 事件里的 base64 字段解成字节。不是 base64 的回空的。
+    pub fn b64(v: &Value) -> Vec<u8> {
+        v.as_str().and_then(qtypes::card::base64_decode).unwrap_or_default()
+    }
+
+    fn probe(op: &str, req: Value) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let s = serde_json::to_vec(&req).unwrap_or_default();
+            unsafe {
+                match op {
+                    "udp_exchange" => ffi::udp_exchange(s.as_ptr() as u32, s.len() as u32),
+                    "tcp_probe" => ffi::tcp_probe(s.as_ptr() as u32, s.len() as u32),
+                    _ => ffi::tcp_exchange(s.as_ptr() as u32, s.len() as u32),
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // 开发机上：假的收发立刻做完，事件排进队列，测试用 `host::test::pump` 送进 app。
+            let Some(mut ev) = native::PROBE.lock().unwrap().as_ref().map(|f| f(op, &req)) else { return 0 };
+            let id = native::NEXT_HTTP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            ev["kind"] = json!("probe");
+            ev["op"] = json!(op);
+            ev["id"] = json!(id);
+            ev["tag"] = req["tag"].clone();
+            native::EVENTS.lock().unwrap().push(ev);
+            id
+        }
+    }
+
     pub fn http_get(url: &str) -> Result<String> {
         let r = http("GET", url, &[], None)?;
         if !r.ok() {
@@ -1077,6 +1180,11 @@ pub mod host {
         pub static ASSETS: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
         pub static HTTP: Mutex<Option<HttpFn>> = Mutex::new(None);
         pub static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+        pub type ProbeFn = Box<dyn Fn(&str, &Value) -> Value + Send>;
+        /// 假的探本网段：哪一种、请求 → 事件的正文。
+        pub static PROBE: Mutex<Option<ProbeFn>> = Mutex::new(None);
+        pub static NET: Mutex<Option<Value>> = Mutex::new(None);
+        pub static ARP: Mutex<Value> = Mutex::new(Value::Null);
         pub static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
         pub static PAGES: Mutex<Vec<crate::Page>> = Mutex::new(Vec::new());
         /// app 说过的「去某一页」。
@@ -1115,6 +1223,18 @@ pub mod host {
     #[cfg(not(target_arch = "wasm32"))]
     pub mod test {
         use super::*;
+
+        /// 装一个假的探本网段：`f` 收到哪一种（`udp_exchange`、`tcp_probe`、`tcp_exchange`）和请求，回事件的正文。
+        /// 之后 `host::udp_exchange`、`tcp_probe`、`tcp_exchange` 都走它，结果用 [`pump`] 送进 app。
+        pub fn set_probe(f: impl Fn(&str, &Value) -> Value + Send + 'static) {
+            *native::PROBE.lock().unwrap() = Some(Box::new(f));
+        }
+
+        /// 设本网段和 ARP 表，之后 `host::net_info`、`host::arp_table` 回它们。
+        pub fn set_net(info: Option<Value>, arp: Vec<(&str, &str)>) {
+            *native::NET.lock().unwrap() = info;
+            *native::ARP.lock().unwrap() = Value::Array(arp.into_iter().map(|(ip, mac)| json!({ "ip": ip, "mac": mac })).collect());
+        }
 
         /// 装一个假的联网：`f` 收到 `{method, url, headers, body_b64, tag}`，回一个 [`Response`] 或错。
         /// 之后 `host::http` 和 `host::http_start` 都走它。
@@ -1308,6 +1428,9 @@ pub mod host {
             native::WENT.lock().unwrap().clear();
             crate::CHANGED.lock().unwrap().clear();
             *native::HTTP.lock().unwrap() = None;
+            *native::PROBE.lock().unwrap() = None;
+            *native::NET.lock().unwrap() = None;
+            *native::ARP.lock().unwrap() = Value::Null;
             *native::PLACE.lock().unwrap() = None;
             *native::CLIP.lock().unwrap() = None;
             native::STOPS.lock().unwrap().clear();
@@ -1431,6 +1554,31 @@ mod tests {
         host::timers::fired("a");
         host::cancel("b");
         assert!(host::data_read("timers.qapp.json").is_none(), "都到点或取消了，账就没了");
+    }
+
+    #[test]
+    fn fake_probe_feeds_probe_events() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        host::test::reset();
+        host::test::set_net(Some(json!({ "ip": "192.168.1.20", "prefix": 24 })), vec![("192.168.1.1", "aa:bb:cc:dd:ee:01")]);
+        assert_eq!(host::net_info().unwrap()["prefix"], 24);
+        assert_eq!(host::arp_table(), vec![("192.168.1.1".to_string(), "aa:bb:cc:dd:ee:01".to_string())]);
+        host::test::set_probe(|op, req| match op {
+            "tcp_probe" => json!({ "results": [{ "to": req["to"][0], "state": "open" }] }),
+            _ => json!({ "error": "不在本网段" }),
+        });
+        assert!(host::tcp_probe(&["192.168.1.1:80".into()], 500, "ports") > 0);
+        assert!(host::udp_exchange(&["8.8.4.4:53".into()], b"q", 100, "dns") > 0);
+        let evs = host::test::pending();
+        match Event::parse(&evs[0]) {
+            Event::Probe { tag, op, result: Ok(v), .. } => assert_eq!((tag.as_str(), op.as_str(), v["results"][0]["state"].as_str()), ("ports", "tcp_probe", Some("open"))),
+            e => panic!("{e:?}"),
+        }
+        match Event::parse(&evs[1]) {
+            Event::Probe { op, result: Err(e), .. } => assert_eq!((op.as_str(), e.as_str()), ("udp_exchange", "不在本网段")),
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(host::b64(&json!(qtypes::card::base64_encode(b"hi"))), b"hi");
     }
 
     #[test]
