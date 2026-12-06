@@ -70,7 +70,7 @@ app 是一个 `wasm32-unknown-unknown` 模块。`qapp::main!` 把下面这些都
 
 ### 别的 app 用的
 
-`push`、`page`、`sound`、`sound_stop`、`http`、`http_start`、`setting`、`location`、`name`、`after`、
+`push`、`page`、`sound`、`sound_stop`、`listen_sound`、`http`、`http_start`、`setting`、`location`、`name`、`after`、
 `record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
 `mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`、`watch`。签名见 `qapp/src/lib.rs` 的 `host` 模块。
 有的要清单里先要权限（网络、麦克风、通话、MCU、局域网）。

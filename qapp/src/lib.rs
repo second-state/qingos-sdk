@@ -417,6 +417,7 @@ pub mod host {
             pub fn push(ptr: u32, len: u32);
             pub fn sound(ptr: u32, len: u32) -> i32;
             pub fn sound_stop();
+            pub fn listen_sound(ptr: u32, len: u32) -> i32;
             pub fn page(ptr: u32, len: u32);
             pub fn go(ptr: u32, len: u32);
             pub fn data_read(kptr: u32, klen: u32) -> u64;
@@ -513,6 +514,21 @@ pub mod host {
         {
             eprintln!("[wasm-app] 放声音：{} 字节", wav.len());
             wav.len() >= 44 && &wav[..4] == b"RIFF"
+        }
+    }
+
+    /// 交开始听的声音（qingos 的 ADR 0072）：人叫它（键、唤醒词）以后放这段，不放系统的叮。
+    /// 只有产品配置 `[audio.listen_sound] app` 指定的 app 能交。WAV，最长 1.5 秒，16 kHz 单声道最好。
+    /// 系统存着，重启后还在；音色变了再交一次。交空的换回叮。收了回 true。
+    pub fn listen_sound(wav: &[u8]) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::listen_sound(wav.as_ptr() as u32, wav.len() as u32) == 0
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            eprintln!("[wasm-app] 交开始听的声音：{} 字节", wav.len());
+            wav.is_empty() || (wav.len() >= 44 && &wav[..4] == b"RIFF")
         }
     }
 
