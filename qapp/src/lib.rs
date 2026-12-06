@@ -71,6 +71,8 @@ pub enum Event {
     Call { id: u64, state: CallState },
     /// 有人走近（true）/ 走开。
     Near { on: bool },
+    /// 设备开始听人说话（true）/ 听完了（qingos 的 ADR 0072）。人按键、说唤醒词都算。清单里订了 listen 才有。
+    Listen { on: bool },
     /// 静音开关。
     Mute { on: bool },
     /// 外设报的事。
@@ -138,6 +140,7 @@ impl Event {
             }
             Some("screen") => Event::Screen { page: s("page").unwrap_or_default(), on: v["on"].as_bool().unwrap_or(false) },
             Some("near") => Event::Near { on: v["on"].as_bool().unwrap_or(false) },
+            Some("listen") => Event::Listen { on: v["on"].as_bool().unwrap_or(false) },
             Some("mute") => Event::Mute { on: v["on"].as_bool().unwrap_or(false) },
             Some("notice") => Event::Notice { source: s("source").unwrap_or_default(), text: s("text").unwrap_or_default() },
             Some("halt") => Event::Halt,
@@ -1518,6 +1521,7 @@ mod tests {
         assert!(matches!(Event::parse(&json!({ "kind": "tick", "at": "x" })), Event::Tick { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "timer", "tag": "t" })), Event::Timer { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "near", "on": true })), Event::Near { on: true }));
+        assert!(matches!(Event::parse(&json!({ "kind": "listen", "on": false })), Event::Listen { on: false }));
         assert!(matches!(Event::parse(&json!({ "kind": "halt" })), Event::Halt));
         match Event::parse(&json!({ "kind": "stick", "axes": [0.5, -1.0, 3.0] })) {
             Event::Stick { axes } => assert_eq!(axes, [0.5, -1.0, 1.0, 0.0], "超出的夹到 ±1，少了的当 0"),
