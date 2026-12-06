@@ -411,6 +411,24 @@ pub enum Node {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit: Option<String>,
     },
+    /// 任务表（qingos 的 ADR 0067）：一件正在做的、分很多项的事。阶段、计数、一行一项，都能不写。
+    /// 放不下归它：能拖着滚，没人碰时跟着正在做的那一行走。占住剩下的地方。
+    Run {
+        /// 几个阶段的名字：「找设备」「看端口」「细看」。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stages: Vec<String>,
+        /// 现在在第几个阶段（从 0 数）。等于阶段的个数是都做完了。
+        #[serde(default)]
+        at: usize,
+        /// 现在这个阶段做了多少，0 到 1。
+        #[serde(default)]
+        part: f32,
+        /// 计数：最多四个。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        counts: Vec<Count>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rows: Vec<RunRow>,
+    },
     /// 图：app 数据里的一个文件（`file`），或直接带着的字节（`data`，base64）。
     /// `alt` 是这张图的旁白：没有屏、图画不出来时用它。
     Image {
@@ -462,6 +480,84 @@ pub enum Node {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<Do>,
     },
+}
+
+/// 任务表的一个计数：一个数加一个词（「23」「台设备」）。带等级色的画成那个颜色。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Count {
+    pub n: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+}
+
+impl Count {
+    pub fn new(n: impl ToString, label: impl Into<String>) -> Count {
+        Count { n: n.to_string(), label: label.into(), tone: None }
+    }
+    pub fn tone(mut self, t: Tone) -> Count {
+        self.tone = Some(t);
+        self
+    }
+}
+
+/// 任务表里一行的状态。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    /// 等着。
+    #[default]
+    Wait,
+    /// 正在做。
+    Doing,
+    /// 做完了，没事。
+    Done,
+    /// 做完了，有问题。颜色用行上的等级色，没写是红。
+    Problem,
+}
+
+/// 任务表的一行。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RunRow {
+    pub title: String,
+    /// 跟在名字后面的淡字：「80 443」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<String>,
+    /// 靠右的一句话：「看端口 54/90」「严重 1」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub state: RunState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<Do>,
+}
+
+impl RunRow {
+    pub fn new(title: impl Into<String>) -> RunRow {
+        RunRow { title: title.into(), ..Default::default() }
+    }
+    pub fn sub(mut self, s: impl Into<String>) -> RunRow {
+        self.sub = Some(s.into());
+        self
+    }
+    pub fn note(mut self, s: impl Into<String>) -> RunRow {
+        self.note = Some(s.into());
+        self
+    }
+    pub fn state(mut self, s: RunState) -> RunRow {
+        self.state = s;
+        self
+    }
+    pub fn tone(mut self, t: Tone) -> RunRow {
+        self.tone = Some(t);
+        self
+    }
+    pub fn then(mut self, d: Do) -> RunRow {
+        self.then = Some(d);
+        self
+    }
 }
 
 /// 清单的一条。
@@ -654,6 +750,29 @@ impl Node {
     /// 清单：一条一行。
     pub fn list(items: Vec<Entry>) -> Self {
         Node::List { items, look: ListLook::Rows, empty: None, unit: None }
+    }
+
+    /// 任务表：一件正在做的、分很多项的事。阶段用 `.stages`，计数用 `.counts`。
+    pub fn run(rows: Vec<RunRow>) -> Self {
+        Node::Run { stages: vec![], at: 0, part: 0.0, counts: vec![], rows }
+    }
+
+    /// 任务表的阶段：名字、现在第几个（从 0 数）、这个阶段做了多少（0 到 1）。
+    pub fn stages(mut self, names: &[&str], now: usize, done: f32) -> Self {
+        if let Node::Run { stages, at, part, .. } = &mut self {
+            *stages = names.iter().map(|s| s.to_string()).collect();
+            *at = now.min(names.len());
+            *part = done.clamp(0.0, 1.0);
+        }
+        self
+    }
+
+    /// 任务表的计数：最多留四个。
+    pub fn counts(mut self, c: Vec<Count>) -> Self {
+        if let Node::Run { counts, .. } = &mut self {
+            *counts = c.into_iter().take(4).collect();
+        }
+        self
     }
 
     /// 清单：一格一张图。
@@ -897,6 +1016,17 @@ impl Node {
                 out.push(items.iter().map(|c| if c.key == *on { format!("[{}]", c.label) } else { c.label.clone() }).collect::<Vec<_>>().join(" / "))
             }
             Node::Icon { .. } | Node::Divider | Node::Fill => {}
+            // 念阶段和计数，不念每一行（行多）。
+            Node::Run { stages, at, part, counts, .. } => {
+                match stages.get(*at) {
+                    Some(st) => out.push(format!("{st}  {}%", (part * 100.0).round() as i64)),
+                    None if !stages.is_empty() => out.push("做完了".into()),
+                    None => {}
+                }
+                if !counts.is_empty() {
+                    out.push(counts.iter().map(|c| format!("{} {}", c.n, c.label)).collect::<Vec<_>>().join(" · "));
+                }
+            }
             Node::List { items, empty, .. } => {
                 if items.is_empty() {
                     out.extend(empty.clone());
@@ -1065,4 +1195,17 @@ mod tests {
         assert_eq!(d[0], ("呐喊".to_string(), Do::go("reader?book=2")));
         assert!(Page::waiting("书架", "在取").is_empty());
     }
+    #[test]
+    fn run_roundtrips_and_speaks_stage_and_counts() {
+        let n = Node::run(vec![RunRow::new("主路由器").note("严重 1").state(RunState::Problem).tone(Tone::Red), RunRow::new("打印机").state(RunState::Doing)])
+            .stages(&["找设备", "看端口", "细看"], 1, 0.62)
+            .counts((0..6).map(|i| Count::new(i, "台")).collect());
+        let j = serde_json::to_value(&n).unwrap();
+        assert_eq!((j["el"].as_str(), j["rows"][0]["state"].as_str(), j["counts"].as_array().map(Vec::len)), (Some("run"), Some("problem"), Some(4)));
+        assert_eq!(serde_json::from_value::<Node>(j).unwrap(), n);
+        let mut out = vec![];
+        n.lines(&mut out);
+        assert_eq!(out, ["看端口  62%", "0 台 · 1 台 · 2 台 · 3 台"]);
+    }
+
 }
