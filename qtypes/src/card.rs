@@ -4,6 +4,7 @@
 //! 长什么样是脸的事：灯 + 语音只念 spoken，手环画第一句，桌面终端全画。
 //! `ask` 只有守门人能发；别人发的在总线入口就会被丢掉。
 
+use crate::page::Tone;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,6 +68,9 @@ pub struct ListItem {
     /// 做完了的条目：屏上画成打勾的。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
+    /// 等级色（红、橙、黄、绿）：角标画成这个颜色的小标签。没写是普通的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
     /// 这条属于哪一段（「明天 10月13日 星期二」）。段名变了，屏上画一行小字再起一框。没有就是第一段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
@@ -81,6 +85,7 @@ impl ListItem {
             key: None,
             done: false,
             section: None,
+            tone: None,
         }
     }
     /// 属于哪一段。
@@ -99,6 +104,11 @@ impl ListItem {
     }
     pub fn badge(mut self, b: impl Into<String>) -> ListItem {
         self.badge = Some(b.into());
+        self
+    }
+    /// 等级色：角标画成这个颜色的小标签。
+    pub fn tone(mut self, t: Tone) -> ListItem {
+        self.tone = Some(t);
         self
     }
     /// 能点：点了 app 收到 `item` 动作，带这个 key。
@@ -150,6 +160,9 @@ pub struct Card {
     /// 只是数据：画在哪、什么字、什么颜色归设计稿，app 不管。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fields: std::collections::BTreeMap<String, String>,
+    /// 这张卡的等级色（红、橙、黄、绿）：版面的大字（hero、big）画成这个颜色。没写是普通的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
 }
 
 /// 一段声音：WAV 的字节（base64）。合成不是系统的事，谁的卡谁给声音。
@@ -204,6 +217,12 @@ impl Card {
         self
     }
 
+    /// 这张卡的等级色：版面的大字画成这个颜色。
+    pub fn with_tone(mut self, t: Tone) -> Card {
+        self.tone = Some(t);
+        self
+    }
+
     /// 给这张卡一个记号：动作回来时带着它。
     pub fn with_ref(mut self, r: impl Into<String>) -> Card {
         self.ref_ = Some(r.into());
@@ -245,6 +264,7 @@ impl Card {
             urgent: false,
             sound: None,
             fields: Default::default(),
+            tone: None,
         }
     }
 
@@ -264,6 +284,7 @@ impl Card {
             urgent: false,
             sound: None,
             fields: Default::default(),
+            tone: None,
         }
     }
 
@@ -297,6 +318,7 @@ impl Card {
             urgent: false,
             sound: None,
             fields: Default::default(),
+            tone: None,
         }
     }
 
@@ -318,6 +340,7 @@ impl Card {
             urgent: false,
             sound: None,
             fields: Default::default(),
+            tone: None,
         }
     }
 
@@ -339,6 +362,7 @@ impl Card {
             urgent: false,
             sound: None,
             fields: Default::default(),
+            tone: None,
         }
     }
 
@@ -354,6 +378,7 @@ impl Card {
             urgent: false,
             sound: None,
             fields: Default::default(),
+            tone: None,
         }
     }
 
@@ -384,6 +409,7 @@ impl Card {
             urgent: false,
             sound: None,
             fields: Default::default(),
+            tone: None,
         }
     }
 
@@ -523,5 +549,16 @@ mod tests {
         );
         assert!(a.is_ask());
         assert_eq!(a.lines(), vec!["A 这一次 · B 以后都行 · C 不行"]);
+    }
+
+    #[test]
+    fn tone_is_optional_and_roundtrips() {
+        let plain = Card::list("要处理的", vec![ListItem::new("Telnet")], "");
+        let j = serde_json::to_value(&plain).unwrap();
+        assert!(j.get("tone").is_none() && j["items"][0].get("tone").is_none());
+        let c = Card::list("要处理的", vec![ListItem::new("Telnet").badge("严重").tone(Tone::Red)], "").with_tone(Tone::Orange);
+        let j = serde_json::to_value(&c).unwrap();
+        assert_eq!((j["tone"].as_str(), j["items"][0]["tone"].as_str()), (Some("orange"), Some("red")));
+        assert_eq!(serde_json::from_value::<Card>(j).unwrap(), c);
     }
 }

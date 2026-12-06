@@ -598,6 +598,7 @@ pub enum Size {
 }
 
 /// 颜色。只有主题里的名字。
+/// 红、橙、黄、绿是等级色：只用来说「多要紧」（严重、高、中、没事）。屏画的时候总带字或记号，不只靠颜色。
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Tone {
@@ -608,6 +609,9 @@ pub enum Tone {
     Accent,
     Green,
     Blue,
+    Red,
+    Orange,
+    Yellow,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
