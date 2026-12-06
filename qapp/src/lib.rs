@@ -31,7 +31,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
-pub use qtypes::page::{Gap, InputKind, ListLook, Size, Tone};
+pub use qtypes::page::{Gap, InputKind, ListLook, Size, Tone, Count, RunRow, RunState};
 pub use qtypes::{Address, Button, Card, CardBody, Do, Effect, Entry, Intent, ListItem, Node, Outcome, Page, PageState, Place, Principal, Risk, SettingSpec, ToolSpec};
 
 pub mod prelude {
@@ -40,7 +40,7 @@ pub mod prelude {
     pub use crate::{App, CallState, Capability, Conn, Event};
     pub use anyhow::{anyhow, bail, Context, Result};
     pub use crate::{changed, go};
-    pub use qtypes::page::{Address, Do, Entry, Gap, Icon, InputKind, ListLook, Node, Page, PageState, Size, Tone};
+    pub use qtypes::page::{Address, Do, Entry, Gap, Icon, InputKind, ListLook, Node, Page, PageState, Size, Tone, Count, RunRow, RunState};
     pub use qtypes::{Card, CardBody, Effect, Intent, ListItem, Outcome, Place, Risk, SettingSpec, ToolSpec};
     pub use serde_json::{json, Value};
 }
