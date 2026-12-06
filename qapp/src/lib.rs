@@ -71,7 +71,7 @@ pub enum Event {
     Call { id: u64, state: CallState },
     /// 有人走近（true）/ 走开。
     Near { on: bool },
-    /// 设备开始听人说话（true）/ 听完了（qingos 的 ADR 0072）。人按键、说唤醒词都算。清单里订了 listen 才有。
+    /// 设备开始听人说话（true）/ 听完了（qingos 的 ADR 0073）。人按键、说唤醒词都算。清单里订了 listen 才有。
     Listen { on: bool },
     /// 静音开关。
     Mute { on: bool },
@@ -520,7 +520,7 @@ pub mod host {
         }
     }
 
-    /// 交开始听的声音（qingos 的 ADR 0072）：人叫它（键、唤醒词）以后放这段，不放系统的叮。
+    /// 交开始听的声音（qingos 的 ADR 0073）：人叫它（键、唤醒词）以后放这段，不放系统的叮。
     /// 只有产品配置 `[audio.listen_sound] app` 指定的 app 能交。WAV，最长 1.5 秒，16 kHz 单声道最好。
     /// 系统存着，重启后还在；音色变了再交一次。交空的换回叮。收了回 true。
     pub fn listen_sound(wav: &[u8]) -> bool {
