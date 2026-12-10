@@ -19,7 +19,8 @@
 //! 和运行时之间的约定（ABI）在 `docs/APP.md`「和运行时的约定」一节：模块导出 `qing_alloc / qing_free / qing_call / qinit`，
 //! 导入 `qing.log / push / data_read / data_write / data_list / data_delete / now / tz_offset / http / http_start / setting / name / after`，
 //! 局域网上等连的 `conn_send / conn_close / mdns_set`，`random`，和不在前台时叫人的 `call_person`。
-//! 探本网段的 `net_info / arp_table / udp_exchange / tcp_probe / tcp_exchange`（QingOS 的 ADR 0064）。
+//! 探本网段的 `net_info / arp_table / udp_exchange / tcp_probe / tcp_exchange`（QingOS 的 ADR 0064），
+//! 和看附近 Wi‑Fi、测本机网速的 `wifi_scan / wifi_link / wifi_survey / lan_speed`（QingOS 的 ADR 0078）。
 //! 整屏页的 `frame / buttons / tone / tone_wav` 在 [`full`] 里。
 //! 来回都是 JSON 字节。
 
@@ -89,8 +90,9 @@ pub enum Event {
     Screen { page: String, on: bool },
     /// 局域网上连进来的一条连接（清单写了 `listen`）：连上了、来了一行、断了。`id` 认是哪一条，回话用 [`host::conn_send`]。
     Conn { id: u64, what: Conn },
-    /// 探本网段的一次收发做完了（清单写了 `lan_probe`，QingOS 的 ADR 0064）。`op` 是 `udp_exchange`、`tcp_probe`、`tcp_exchange`。
-    /// 成功是整个事件的 JSON：`replies`、`results` 或 `reads_b64` 和 `tls`。字节是 base64，用 [`host::b64`] 解。
+    /// 探本网段的一次收发做完了（清单写了 `lan_probe`，QingOS 的 ADR 0064、0078）。
+    /// `op` 是 `udp_exchange`、`tcp_probe`、`tcp_exchange`、`wifi_scan`、`lan_speed`。
+    /// 成功是整个事件的 JSON：`replies`、`results`、`reads_b64` 和 `tls`、`bss`、`bytes` 和 `ms`、`rtt_ms`。字节是 base64，用 [`host::b64`] 解。
     Probe { id: u64, tag: String, op: String, result: Result<Value, String> },
     /// 不认识的，原样给你。
     Other(Value),
@@ -456,6 +458,10 @@ pub mod host {
             pub fn udp_exchange(ptr: u32, len: u32) -> u64;
             pub fn tcp_probe(ptr: u32, len: u32) -> u64;
             pub fn tcp_exchange(ptr: u32, len: u32) -> u64;
+            pub fn wifi_scan(ptr: u32, len: u32) -> u64;
+            pub fn wifi_link() -> u64;
+            pub fn wifi_survey() -> u64;
+            pub fn lan_speed(ptr: u32, len: u32) -> u64;
             pub fn call_person(ptr: u32, len: u32) -> i32;
         }
     }
@@ -1016,6 +1022,40 @@ pub mod host {
         start_http(req, tag)
     }
 
+    /// 扫一遍附近的 Wi‑Fi（清单写 `lan_probe`，QingOS 的 ADR 0078）。`bands` 是 `"2.4"`、`"5"`、`"6"`，空的是都扫。
+    /// 扫完给你一个 [`Event::Probe`]，`op` 是 `wifi_scan`：`bss` 里每个是 `{bssid, ssid, freq, signal_dbm, age_ms, ies_b64}`。
+    /// `ies_b64` 是信标或探测响应里的信息元素，原样给你，app 自己解。返回 0 是没给。
+    pub fn wifi_scan(bands: &[&str], tag: &str) -> u64 {
+        probe("wifi_scan", json!({ "bands": bands, "tag": tag }))
+    }
+
+    /// 设备自己的 Wi‑Fi 连接：`{ssid, bssid, freq, signal_dbm, tx_mbps, rx_mbps, connected_secs, known}`。
+    /// 没连着时 `ssid` 这几项是 null；`known` 是系统存过的 Wi‑Fi 的名字，照样有。
+    /// 没有无线网卡、清单没写 `lan_probe`、人关掉了是 None。
+    pub fn wifi_link() -> Option<Value> {
+        #[cfg(target_arch = "wasm32")]
+        let v: Option<Value> = take(unsafe { ffi::wifi_link() }).and_then(|b| serde_json::from_slice(&b).ok());
+        #[cfg(not(target_arch = "wasm32"))]
+        let v = native::WIFI.lock().unwrap().clone();
+        v.filter(|v| v["error"].is_null())
+    }
+
+    /// 每个信道的忙闲（nl80211 的 survey）：`[{freq, active_ms, busy_ms, noise_dbm, in_use}]`。驱动不给是空的。
+    pub fn wifi_survey() -> Vec<Value> {
+        #[cfg(target_arch = "wasm32")]
+        let v: Value = take(unsafe { ffi::wifi_survey() }).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        #[cfg(not(target_arch = "wasm32"))]
+        let v = native::SURVEY.lock().unwrap().clone();
+        v.as_array().cloned().unwrap_or_default()
+    }
+
+    /// 测设备到 `to`（本网段的 `"ip:端口"`）的网速。对端是测速服务：TCP 收 `DOWN n` 连发 n 秒、收 `UP n` 收 n 秒再回
+    /// `RESULT 字节数 毫秒`；UDP 原样回显。`mode` 是 `down`、`up`、`echo`，`secs` 最多 10。
+    /// 做完给你一个 [`Event::Probe`]，`op` 是 `lan_speed`：down、up 是 `{bytes, ms}`，echo 是 `{rtt_ms: [毫秒或 null]}`。
+    pub fn lan_speed(to: &str, mode: &str, secs: u64, tag: &str) -> u64 {
+        probe("lan_speed", json!({ "to": to, "mode": mode, "secs": secs, "tag": tag }))
+    }
+
     /// 事件里的 base64 字段解成字节。不是 base64 的回空的。
     pub fn b64(v: &Value) -> Vec<u8> {
         v.as_str().and_then(qtypes::card::base64_decode).unwrap_or_default()
@@ -1029,6 +1069,8 @@ pub mod host {
                 match op {
                     "udp_exchange" => ffi::udp_exchange(s.as_ptr() as u32, s.len() as u32),
                     "tcp_probe" => ffi::tcp_probe(s.as_ptr() as u32, s.len() as u32),
+                    "wifi_scan" => ffi::wifi_scan(s.as_ptr() as u32, s.len() as u32),
+                    "lan_speed" => ffi::lan_speed(s.as_ptr() as u32, s.len() as u32),
                     _ => ffi::tcp_exchange(s.as_ptr() as u32, s.len() as u32),
                 }
             }
@@ -1199,6 +1241,8 @@ pub mod host {
         pub static PROBE: Mutex<Option<ProbeFn>> = Mutex::new(None);
         pub static NET: Mutex<Option<Value>> = Mutex::new(None);
         pub static ARP: Mutex<Value> = Mutex::new(Value::Null);
+        pub static WIFI: Mutex<Option<Value>> = Mutex::new(None);
+        pub static SURVEY: Mutex<Value> = Mutex::new(Value::Null);
         pub static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
         pub static PAGES: Mutex<Vec<crate::Page>> = Mutex::new(Vec::new());
         /// app 说过的「去某一页」。
@@ -1248,6 +1292,13 @@ pub mod host {
         pub fn set_net(info: Option<Value>, arp: Vec<(&str, &str)>) {
             *native::NET.lock().unwrap() = info;
             *native::ARP.lock().unwrap() = Value::Array(arp.into_iter().map(|(ip, mac)| json!({ "ip": ip, "mac": mac })).collect());
+        }
+
+        /// 设设备的 Wi‑Fi 连接和信道的忙闲，之后 `host::wifi_link`、`host::wifi_survey` 回它们。
+        /// 扫描和测速是异步的，走 [`set_probe`]（`op` 是 `wifi_scan`、`lan_speed`）。
+        pub fn set_wifi(link: Option<Value>, survey: Vec<Value>) {
+            *native::WIFI.lock().unwrap() = link;
+            *native::SURVEY.lock().unwrap() = Value::Array(survey);
         }
 
         /// 装一个假的联网：`f` 收到 `{method, url, headers, body_b64, tag}`，回一个 [`Response`] 或错。
@@ -1445,6 +1496,8 @@ pub mod host {
             *native::PROBE.lock().unwrap() = None;
             *native::NET.lock().unwrap() = None;
             *native::ARP.lock().unwrap() = Value::Null;
+            *native::WIFI.lock().unwrap() = None;
+            *native::SURVEY.lock().unwrap() = Value::Null;
             *native::PLACE.lock().unwrap() = None;
             *native::CLIP.lock().unwrap() = None;
             native::STOPS.lock().unwrap().clear();
@@ -1581,6 +1634,33 @@ mod tests {
         });
         assert!(host::http_start_lan("GET", "http://192.168.1.1/", &[], None, "t") > 0);
         assert_eq!(host::test::pending().len(), 1);
+    }
+
+    #[test]
+    fn fake_wifi_feeds_link_survey_and_scan_events() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        host::test::reset();
+        assert!(host::wifi_link().is_none(), "没装就是没有无线网卡");
+        assert!(host::wifi_survey().is_empty());
+        host::test::set_wifi(Some(json!({ "ssid": null, "known": ["Home"] })), vec![json!({ "freq": 5180, "active_ms": 100, "busy_ms": 40 })]);
+        assert_eq!(host::wifi_link().unwrap()["known"][0], "Home");
+        assert_eq!(host::wifi_survey()[0]["busy_ms"], 40);
+        host::test::set_probe(|op, req| match op {
+            "wifi_scan" => json!({ "bss": [{ "bssid": "aa:bb:cc:dd:ee:01", "freq": 5180, "bands": req["bands"] }] }),
+            "lan_speed" => json!({ "bytes": 1000, "ms": 10 }),
+            _ => json!({ "error": "没装" }),
+        });
+        assert!(host::wifi_scan(&["5"], "scan") > 0);
+        assert!(host::lan_speed("192.168.1.9:5300", "down", 3, "down") > 0);
+        let evs = host::test::pending();
+        match Event::parse(&evs[0]) {
+            Event::Probe { op, result: Ok(v), .. } => assert_eq!((op.as_str(), v["bss"][0]["bands"][0].as_str()), ("wifi_scan", Some("5"))),
+            e => panic!("{e:?}"),
+        }
+        match Event::parse(&evs[1]) {
+            Event::Probe { tag, op, result: Ok(v), .. } => assert_eq!((tag.as_str(), op.as_str(), v["bytes"].as_u64()), ("down", "lan_speed", Some(1000))),
+            e => panic!("{e:?}"),
+        }
     }
 
     #[test]
