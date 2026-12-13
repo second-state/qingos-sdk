@@ -88,6 +88,9 @@ pub enum Event {
     Position { page: String, name: String, para: u32, ch: u32, end_para: u32, end_ch: u32 },
     /// 自己的一页上屏了（`on`）或离屏了。`page` 是地址，不带 app 的名字。
     Screen { page: String, on: bool },
+    /// 整屏 app 到前台（`on` 是 true）或不在前台了（QingOS 的 ADR 0082）。什么算前台见 [`full::front`]。
+    /// 只在变了时发。刚起来时的状态用 [`full::front`] 问。
+    Front { on: bool },
     /// 局域网上连进来的一条连接（清单写了 `listen`）：连上了、来了一行、断了。`id` 认是哪一条，回话用 [`host::conn_send`]。
     Conn { id: u64, what: Conn },
     /// 探本网段的一次收发做完了（清单写了 `lan_probe`，QingOS 的 ADR 0064、0078）。
@@ -144,6 +147,7 @@ impl Event {
             Some("near") => Event::Near { on: v["on"].as_bool().unwrap_or(false) },
             Some("listen") => Event::Listen { on: v["on"].as_bool().unwrap_or(false) },
             Some("mute") => Event::Mute { on: v["on"].as_bool().unwrap_or(false) },
+            Some("front") => Event::Front { on: v["on"].as_bool().unwrap_or(false) },
             Some("notice") => Event::Notice { source: s("source").unwrap_or_default(), text: s("text").unwrap_or_default() },
             Some("halt") => Event::Halt,
             Some("conn") => Event::Conn {
@@ -1574,6 +1578,8 @@ mod tests {
         assert!(matches!(Event::parse(&json!({ "kind": "tick", "at": "x" })), Event::Tick { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "timer", "tag": "t" })), Event::Timer { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "near", "on": true })), Event::Near { on: true }));
+        assert!(matches!(Event::parse(&json!({ "kind": "front", "on": true })), Event::Front { on: true }));
+        assert!(matches!(Event::parse(&json!({ "kind": "front", "on": false })), Event::Front { on: false }));
         assert!(matches!(Event::parse(&json!({ "kind": "listen", "on": false })), Event::Listen { on: false }));
         assert!(matches!(Event::parse(&json!({ "kind": "halt" })), Event::Halt));
         match Event::parse(&json!({ "kind": "stick", "axes": [0.5, -1.0, 3.0] })) {

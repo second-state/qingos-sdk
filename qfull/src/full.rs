@@ -400,6 +400,9 @@ pub struct Full {
     state: Mutex<State>,
     /// 停着：不在前台，或者系统层叠在上面。停着时定频的线程不调它。
     paused: std::sync::atomic::AtomicBool,
+    /// 在前台：画面在屏上、收按键（QingOS 的 ADR 0082）。app 用 `front` 读，变了系统发 `front` 事件。
+    /// 新建时是 true：开发机上的 Player 一直在前台。设备上的运行时起实例前设成 false，屏换它上来时再设。
+    front: std::sync::atomic::AtomicBool,
 }
 
 struct State {
@@ -430,6 +433,7 @@ impl Full {
             format,
             state: Mutex::new(State { buttons: 0, frame: None, fresh: false, synth: Synth::new(RATE), tones: Vec::new() }),
             paused: std::sync::atomic::AtomicBool::new(false),
+            front: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -456,6 +460,16 @@ impl Full {
     /// 停着没有。
     pub fn paused(&self) -> bool {
         self.paused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 设在不在前台。回 true 是变了：系统这时给 app 发 `front` 事件。
+    pub fn set_front(&self, on: bool) -> bool {
+        self.front.swap(on, std::sync::atomic::Ordering::SeqCst) != on
+    }
+
+    /// 在不在前台：画面在屏上、收按键。
+    pub fn front(&self) -> bool {
+        self.front.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// 系统交这一帧的按键状态。系统层叠上来时交 0。
@@ -525,7 +539,7 @@ pub fn set_lang(code: &str) {
     LANG.store(code.starts_with("zh") as u32, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// 把整屏页的导入函数接到 linker 上（`frame`、`frame565`、`buttons`、`tone`、`tone_wav`、`lang`）。`get` 从宿主的数据里拿这个 app 的 [`Full`]。
+/// 把整屏页的导入函数接到 linker 上（`frame`、`frame565`、`buttons`、`tone`、`tone_wav`、`lang`、`front`）。`get` 从宿主的数据里拿这个 app 的 [`Full`]。
 pub fn link<T: 'static>(linker: &mut Linker<T>, get: fn(&T) -> &Arc<Full>) -> anyhow::Result<()> {
     fn mem<T>(c: &mut Caller<'_, T>) -> Option<wasmtime::Memory> {
         c.get_export("memory").and_then(|e| e.into_memory())
@@ -575,6 +589,7 @@ pub fn link<T: 'static>(linker: &mut Linker<T>, get: fn(&T) -> &Arc<Full>) -> an
         }
     })?;
     linker.func_wrap("qing", "lang", |_: Caller<'_, T>| -> u32 { LANG.load(std::sync::atomic::Ordering::Relaxed) })?;
+    linker.func_wrap("qing", "front", move |c: Caller<'_, T>| -> u32 { get(c.data()).front() as u32 })?;
     Ok(())
 }
 
@@ -594,6 +609,18 @@ mod tests {
         assert_eq!(f.state.lock().unwrap().buttons, 0);
         f.pause(false);
         assert!(!f.paused());
+    }
+
+    /// 在不在前台：新建的在（Player 一直在前台）；`set_front` 只在变了时回 true，系统靠它决定发不发事件。
+    #[test]
+    fn front_reports_only_changes() {
+        let f = Full::default();
+        assert!(f.front());
+        assert!(!f.set_front(true));
+        assert!(f.set_front(false));
+        assert!(!f.front());
+        assert!(!f.set_front(false));
+        assert!(f.set_front(true));
     }
 
     fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
