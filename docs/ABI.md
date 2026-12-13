@@ -44,7 +44,7 @@ app 是一个 `wasm32-unknown-unknown` 模块。`qapp::main!` 把下面这些都
 | `tz_offset` | `() -> i32` | 时区偏移，秒 |
 
 在不在前台变了，系统发一个事件（`notifications/qing/event`）：`{"kind": "front", "on": true}` 或 `false`。只在变了时发。
-不在前台的有：还没打开它、人在家或别的 app 里、菜单层或系统的问话盖在上面、合着盖（QingOS 的 ADR 0080）。
+不在前台的有：还没打开它、人在家或别的 app 里、菜单层或系统的问话盖在上面、合着盖（QingOS 的 ADR 0082）。
 写了 `background` 的 app 在后台也收这个事件；别的 app 停着时也收，跑起来前就记下了。
 
 ### 在局域网上等别人连进来

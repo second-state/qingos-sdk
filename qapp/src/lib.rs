@@ -88,7 +88,7 @@ pub enum Event {
     Position { page: String, name: String, para: u32, ch: u32, end_para: u32, end_ch: u32 },
     /// 自己的一页上屏了（`on`）或离屏了。`page` 是地址，不带 app 的名字。
     Screen { page: String, on: bool },
-    /// 整屏 app 到前台（`on` 是 true）或不在前台了（QingOS 的 ADR 0080）。什么算前台见 [`full::front`]。
+    /// 整屏 app 到前台（`on` 是 true）或不在前台了（QingOS 的 ADR 0082）。什么算前台见 [`full::front`]。
     /// 只在变了时发。刚起来时的状态用 [`full::front`] 问。
     Front { on: bool },
     /// 局域网上连进来的一条连接（清单写了 `listen`）：连上了、来了一行、断了。`id` 认是哪一条，回话用 [`host::conn_send`]。

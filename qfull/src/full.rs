@@ -400,7 +400,7 @@ pub struct Full {
     state: Mutex<State>,
     /// 停着：不在前台，或者系统层叠在上面。停着时定频的线程不调它。
     paused: std::sync::atomic::AtomicBool,
-    /// 在前台：画面在屏上、收按键（QingOS 的 ADR 0080）。app 用 `front` 读，变了系统发 `front` 事件。
+    /// 在前台：画面在屏上、收按键（QingOS 的 ADR 0082）。app 用 `front` 读，变了系统发 `front` 事件。
     /// 新建时是 true：开发机上的 Player 一直在前台。设备上的运行时起实例前设成 false，屏换它上来时再设。
     front: std::sync::atomic::AtomicBool,
 }
