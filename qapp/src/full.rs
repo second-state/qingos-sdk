@@ -63,6 +63,7 @@ mod ffi {
         pub fn tone(channel: u32, hz: u32, ms: u32, volume: u32) -> i32;
         pub fn tone_wav(ptr: u32, len: u32) -> i32;
         pub fn lang() -> u32;
+        pub fn front() -> u32;
     }
 }
 
@@ -267,6 +268,18 @@ pub fn lang() -> Lang {
     }
 }
 
+/// 自己在不在前台：画面在屏上、收按键（QingOS 的 ADR 0080）。
+/// 起来时（`qinit` 里）就能问。变了系统发 [`crate::Event::Front`]。
+/// 不在前台的有：刚开机还没打开它、人在家或别的 app 里、菜单层或系统的问话盖在上面、合着盖。
+/// 开发机上的 Player 一直回 true。
+pub fn front() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    let n = unsafe { ffi::front() };
+    #[cfg(not(target_arch = "wasm32"))]
+    let n = native::FRONT.with(|f| f.get());
+    n != 0
+}
+
 /// 开发机上（不是 wasm）测 app 用：设按键、看交了几帧、发了哪些音调。
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native {
@@ -278,6 +291,8 @@ pub mod native {
         pub static TONES: std::cell::RefCell<Vec<(u32, u32, u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
         /// 这个线程上 [`super::lang`] 回什么：0 英文，1 中文。测试各自设，互不影响。
         pub static LANG: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// 这个线程上 [`super::front`] 回什么：1 在前台，0 不在。默认在。
+        pub static FRONT: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
     }
 
     /// 取出这个线程发过的音调，取完清空。
@@ -288,6 +303,11 @@ pub mod native {
     /// 测试里换语言：只换这个线程的。
     pub fn set_lang(l: super::Lang) {
         LANG.with(|c| c.set(l as u32));
+    }
+
+    /// 测试里设在不在前台：只换这个线程的。
+    pub fn set_front(on: bool) {
+        FRONT.with(|c| c.set(on as u32));
     }
 }
 

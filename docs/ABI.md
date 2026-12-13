@@ -33,6 +33,7 @@ app 是一个 `wasm32-unknown-unknown` 模块。`qapp::main!` 把下面这些都
 | `tone` | `(channel: u32, hz: u32, ms: u32, volume: u32) -> i32` | 声道 0、1 方波，2 三角波，3 噪声。`ms` 是 0 就停；音量 0–100 |
 | `tone_wav` | `(ptr: u32, len: u32) -> i32` | 第五个声道放一段 WAV（16 位 PCM，最长 2 秒） |
 | `lang` | `() -> u32` | 系统现在用的语言：0 英文，1 中文。人随时能换，出字时再问 |
+| `front` | `() -> u32` | 自己在不在前台：1 是画面在屏上、收按键，0 是不在。起来时就能问。开发机上的 `Player` 一直回 1 |
 | `log` | `(ptr: u32, len: u32)` | 记一行日志 |
 | `data_read` | `(kptr, klen) -> u64` | 读自己的数据（名字是一个文件名） |
 | `data_write` | `(kptr, klen, vptr, vlen) -> i32` | 存。0 是存了 |
@@ -41,6 +42,10 @@ app 是一个 `wasm32-unknown-unknown` 模块。`qapp::main!` 把下面这些都
 | `asset_read` | `(ptr, len) -> u64` | 读跟着 app 装来的文件（app 目录 `assets/` 下） |
 | `now` | `() -> i64` | Unix 秒 |
 | `tz_offset` | `() -> i32` | 时区偏移，秒 |
+
+在不在前台变了，系统发一个事件（`notifications/qing/event`）：`{"kind": "front", "on": true}` 或 `false`。只在变了时发。
+不在前台的有：还没打开它、人在家或别的 app 里、菜单层或系统的问话盖在上面、合着盖（QingOS 的 ADR 0080）。
+写了 `background` 的 app 在后台也收这个事件；别的 app 停着时也收，跑起来前就记下了。
 
 ### 在局域网上等别人连进来
 
