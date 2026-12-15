@@ -142,7 +142,7 @@ impl Listener {
                 }
             }
         })?;
-        eprintln!("[listen] {} {bound} 开了", self.app);
+        eprintln!("[listen] {} {bound} open", self.app);
         *g = Some(Running { stop, thread, bound });
         Ok(bound)
     }
@@ -155,7 +155,7 @@ impl Listener {
         for (_, s) in self.conns.lock().unwrap().drain() {
             let _ = s.shutdown(Shutdown::Both);
         }
-        eprintln!("[listen] {} {} 撤了", self.app, r.bound);
+        eprintln!("[listen] {} {} closed", self.app, r.bound);
     }
 
     /// 开在哪个端口上，没开是 None。
@@ -201,7 +201,7 @@ impl Drop for Listener {
 fn accepted(app: &str, port: u16, s: TcpStream, peer: std::net::SocketAddr, conns: &Arc<Mutex<HashMap<u64, TcpStream>>>, next: &AtomicU64, deliver: &Deliver) {
     let ip = peer.ip();
     if !allowed(ip) {
-        eprintln!("[listen] {app} {port} 不是局域网的 {ip}，关掉");
+        eprintln!("[listen] {app} {port} refused {ip}: not on the local network");
         let _ = s.shutdown(Shutdown::Both);
         return;
     }
@@ -213,7 +213,7 @@ fn accepted(app: &str, port: u16, s: TcpStream, peer: std::net::SocketAddr, conn
         let mut m = conns.lock().unwrap();
         if m.len() >= MAX_CONNS {
             drop(m);
-            eprintln!("[listen] {app} {port} 满了（{MAX_CONNS} 个），关掉 {ip}");
+            eprintln!("[listen] {app} {port} refused {ip}: full ({MAX_CONNS} connections)");
             let _ = s.shutdown(Shutdown::Both);
             return;
         }
@@ -221,7 +221,7 @@ fn accepted(app: &str, port: u16, s: TcpStream, peer: std::net::SocketAddr, conn
         m.insert(id, writer);
         id
     };
-    eprintln!("[listen] {app} {port} 来了 {ip}");
+    eprintln!("[listen] {app} {port} connected {ip}");
     deliver(json!({ "kind": "conn", "id": id, "what": "open", "peer": peer.to_string() }));
     let (app, conns2, deliver) = (app.to_string(), conns.clone(), deliver.clone());
     let spawned = std::thread::Builder::new().name(format!("conn-{app}-{id}")).spawn(move || {
@@ -233,7 +233,7 @@ fn accepted(app: &str, port: u16, s: TcpStream, peer: std::net::SocketAddr, conn
                 Ok(n) => {
                     let (got, dropped) = lines.push(&buf[..n]);
                     if dropped > 0 && !std::mem::replace(&mut said, true) {
-                        eprintln!("[listen] {app} {port} {ip} 发来的一行超过 {MAX_LINE} 字节，丢掉");
+                        eprintln!("[listen] {app} {port} dropped a line from {ip}: longer than {MAX_LINE} bytes");
                     }
                     for text in got {
                         deliver(json!({ "kind": "conn", "id": id, "what": "line", "text": text }));
@@ -242,7 +242,7 @@ fn accepted(app: &str, port: u16, s: TcpStream, peer: std::net::SocketAddr, conn
             }
         }
         conns2.lock().unwrap().remove(&id);
-        eprintln!("[listen] {app} {port} 走了 {ip}");
+        eprintln!("[listen] {app} {port} disconnected {ip}");
         deliver(json!({ "kind": "conn", "id": id, "what": "close" }));
     });
     if spawned.is_err() {
