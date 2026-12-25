@@ -17,7 +17,7 @@
 
 ## 谁在用
 
-- [QingOS](https://github.com/longzhi/qingos) 的运行时用 git 依赖钉这个仓库的一个提交。QingOS 也是开源的，许可证是 Apache-2.0。
+- [QingOS](https://github.com/second-state/qingos) 的运行时用 git 依赖钉这个仓库的一个提交。QingOS 也是开源的，许可证是 Apache-2.0。
 - [VibePlay SDK](https://github.com/second-state/vibeplay-sdk) 也一样。
 
 改了这里的接口，要去这两处跟上。
