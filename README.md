@@ -17,7 +17,7 @@ To make games, use the [VibePlay SDK](https://github.com/second-state/vibeplay-s
 
 ## Who uses it
 
-- The QingOS runtime pins one commit of this repository as a git dependency.
+- The [QingOS](https://github.com/second-state/qingos) runtime pins one commit of this repository as a git dependency. QingOS is also open source. Its license is Apache-2.0.
 - The [VibePlay SDK](https://github.com/second-state/vibeplay-sdk) does the same.
 
 When you change an interface here, update both of them.
